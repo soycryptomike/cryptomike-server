@@ -129,7 +129,6 @@ function binanceKlines(symbol, interval, limit) {
 
 async function escanearMercadoSMC(symbol, interval = '15m') {
   try {
-    // Ampliado a 500 velas para evitar falta de datos históricos
     const data = await binanceKlines(symbol, interval, 500);
     if (!Array.isArray(data)) return;
 
@@ -200,7 +199,6 @@ function iniciarMotorSMC() {
   const monedas = ['XRPUSDT', 'XLMUSDT', 'HBARUSDT', 'BTCUSDT', 'SOLUSDT'];
   console.log("Iniciando Motor Cuantitativo SMC interno...");
   
-  // Escanea el mercado cada 60 segundos
   setInterval(() => {
     monedas.forEach(m => escanearMercadoSMC(m, '15m'));
   }, 60000);
@@ -210,7 +208,7 @@ function iniciarMotorSMC() {
 // HEALTH CHECK
 // ═══════════════════════════
 app.get('/', (req, res) => {
-  res.json({ status: 'ok', message: 'CryptoMike VIP Server v26 (Bitunix + Weex V3)', password_expires_in_days: getDaysUntilExpiry() });
+  res.json({ status: 'ok', message: 'CryptoMike VIP Server v27 (Bitunix + LBank Auth)', password_expires_in_days: getDaysUntilExpiry() });
 });
 
 // ═══════════════════════════
@@ -246,7 +244,7 @@ app.post('/auth', async (req, res) => {
 });
 
 // ═══════════════════════════
-// REGISTRO DE NUEVOS USUARIOS
+// REGISTRO DE NUEVOS USUARIOS (RESPALDO)
 // ═══════════════════════════
 app.post('/registro', async (req, res) => {
   const { email, uid, exchange, telegramUser } = req.body;
@@ -374,137 +372,10 @@ app.post('/bitunix/close', async (req, res) => {
   catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-
-// ═══════════════════════════
-// WEEX CORE (Actualizado a V3)
-// ═══════════════════════════
-function signWeex(secret, timestamp, method, requestPath, bodyStr) {
-  const message = timestamp + method + requestPath + (bodyStr || '');
-  return crypto.createHmac('sha256', secret).update(message).digest('base64'); 
-}
-
-function weexCall(method, path, apiKey, secret, passphrase, queryParams, bodyObj) {
-  return new Promise((resolve, reject) => {
-    const timestamp = Date.now().toString();
-    const bodyStr = bodyObj ? JSON.stringify(bodyObj) : '';
-    
-    let fullPath = path;
-    if (queryParams && Object.keys(queryParams).length > 0) {
-      fullPath = `${path}?${new URLSearchParams(queryParams).toString()}`;
-    }
-
-    const sign = signWeex(secret, timestamp, method, fullPath, bodyStr);
-
-    const headers = { 
-      'Content-Type': 'application/json', 
-      'ACCESS-KEY': apiKey, 
-      'ACCESS-TIMESTAMP': timestamp, 
-      'ACCESS-SIGN': sign,
-      'ACCESS-PASSPHRASE': passphrase 
-    };
-
-    const req = https.request({
-      hostname: 'api-contract.weex.com', 
-      port: 443, 
-      path: fullPath, 
-      method: method,
-      headers: headers
-    }, (res) => {
-      let data = '';
-      res.on('data', chunk => data += chunk);
-      res.on('end', () => { 
-          try { resolve(JSON.parse(data)); } 
-          catch(e) { resolve({ raw: data }); } 
-      });
-    });
-
-    req.on('error', reject);
-    if (bodyStr) req.write(bodyStr);
-    req.end();
-  });
-}
-
-app.post('/weex/positions', async (req, res) => {
-  const { apiKey, secret, passphrase } = req.body;
-  if (!apiKey || !secret || !passphrase) return res.status(400).json({ error: 'Faltan credenciales' });
-  try { res.json(await weexCall('GET', '/capi/v3/account/position/allPosition', apiKey, secret, passphrase, {}, null)); } 
-  catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/weex/leverage', async (req, res) => {
-  const { apiKey, secret, passphrase, symbol, leverage } = req.body;
-  try { 
-    let levStr = String(parseInt(leverage));
-    
-    await weexCall('POST', '/capi/v3/account/setLeverage', apiKey, secret, passphrase, null, { symbol: symbol, leverage: levStr, marginCoin: 'USDT', positionSide: 'LONG' });
-    await weexCall('POST', '/capi/v3/account/setLeverage', apiKey, secret, passphrase, null, { symbol: symbol, leverage: levStr, marginCoin: 'USDT', positionSide: 'SHORT' });
-    
-    let resLev = await weexCall('POST', '/capi/v3/account/setLeverage', apiKey, secret, passphrase, null, { symbol: symbol, leverage: levStr, marginCoin: 'USDT' });
-    
-    res.json(resLev);
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/weex/orders', async (req, res) => {
-  const { apiKey, secret, passphrase } = req.body;
-  if (!apiKey || !secret || !passphrase) return res.status(400).json({ error: 'Faltan credenciales' });
-  try {
-    let orders = [];
-    try { 
-      const open = await weexCall('GET', '/capi/v3/order/open', apiKey, secret, passphrase, {}, null); 
-      if (open && open.data) orders = orders.concat(open.data); 
-    } catch(e) {}
-    res.json({ code: 0, data: orders });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/weex/order', async (req, res) => {
-  const { apiKey, secret, passphrase, symbol, side, qty, sl, tp, orderType, price, triggerPrice } = req.body;
-  
-  try {
-    const isLong = side === 'LONG';
-    const body = {
-      symbol: symbol,
-      side: isLong ? 'BUY' : 'SELL',
-      positionSide: isLong ? 'LONG' : 'SHORT',
-      quantity: String(qty),
-      size: String(qty), 
-      newClientOrderId: "cm-" + Date.now() + Math.floor(Math.random()*1000)
-    };
-
-    if (orderType === 'limit') {
-      body.type = 'LIMIT';
-      body.price = String(price);
-      body.timeInForce = 'GTC';
-    } else {
-      body.type = 'MARKET';
-    }
-
-    if (tp && parseFloat(tp) > 0) { 
-        body.tpTriggerPrice = String(tp); 
-        body.presetTakeProfitPrice = String(tp); 
-        body.tpWorkingType = 'MARK_PRICE'; 
-    }
-    if (sl && parseFloat(sl) > 0) { 
-        body.slTriggerPrice = String(sl); 
-        body.presetStopLossPrice = String(sl); 
-        body.slWorkingType = 'MARK_PRICE'; 
-    }
-    
-    res.json(await weexCall('POST', '/capi/v3/order', apiKey, secret, passphrase, null, body));
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/weex/close', async (req, res) => {
-  const { apiKey, secret, passphrase, symbol } = req.body;
-  try { res.json(await weexCall('POST', '/capi/v3/order/cancelAll', apiKey, secret, passphrase, null, { symbol })); } 
-  catch(e) { res.status(500).json({ error: e.message }); }
-});
-
 app.listen(PORT, async () => {
   console.log(`CryptoMike VIP Server running`);
   
-  iniciarMotorSMC(); // <--- INICIA EL ESCANEO AUTÓNOMO
+  iniciarMotorSMC();
   
   const currentPass = getCurrentPassword();
   
