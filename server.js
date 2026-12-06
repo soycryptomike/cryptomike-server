@@ -112,35 +112,31 @@ function sendTelegram(message) {
   });
 }
 
-// NUEVO: envía la contraseña a la web (y el script la publica en el canal VIP)
+// NUEVO: envía la contraseña al script de la web (sigue redirecciones de Google)
 function publicarContrasenaWeb(pass) {
   if (!CLAVE_CONTRASENA) {
-    console.warn('⚠️ CLAVE_CONTRASENA no configurada en Render. No se envía a la web.');
+    console.warn('⚠️ CLAVE_CONTRASENA no configurada en Render. No se sube a la web.');
     return Promise.resolve(null);
   }
   const url = `${SCRIPT_URL}?accion=contrasena&clave=${encodeURIComponent(CLAVE_CONTRASENA)}&texto=${encodeURIComponent(pass)}`;
 
-  return new Promise((resolve) => {
-    const pedir = (direccion, saltos) => {
-      https.get(direccion, (res) => {
-        // Google responde con una redirección; la seguimos
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && saltos < 5) {
+  function pedir(u, saltos) {
+    return new Promise((resolve) => {
+      https.get(u, (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && saltos > 0) {
           res.resume();
-          return pedir(res.headers.location, saltos + 1);
+          return resolve(pedir(res.headers.location, saltos - 1));
         }
         let data = '';
         res.on('data', chunk => data += chunk);
-        res.on('end', () => {
-          console.log('[WEB] Contraseña enviada a la web:', data.substring(0, 200));
-          resolve(data);
-        });
+        res.on('end', () => resolve(data));
       }).on('error', (err) => {
-        console.error('Error enviando contraseña a la web:', err.message);
+        console.error('Error subiendo contraseña a la web:', err.message);
         resolve(null);
       });
-    };
-    pedir(url, 0);
-  });
+    });
+  }
+  return pedir(url, 5);
 }
 
 async function sendEmail(subject, body) {
@@ -327,4 +323,115 @@ function bitunixCall(method, path, apiKey, secret, queryParams, bodyObj) {
   return new Promise((resolve, reject) => {
     const ts = Date.now().toString();
     const nonce = crypto.randomBytes(16).toString('hex').substring(0, 32);
-    const bodyStr = bodyObj ? JSON.stringify
+    const bodyStr = bodyObj ? JSON.stringify(bodyObj) : '';
+    const queryStr = buildQueryStr(queryParams);
+    const sign = signBitunix(apiKey, secret, nonce, ts, queryStr, bodyStr);
+
+    let fullPath = path;
+    if (queryParams && Object.keys(queryParams).length > 0) {
+      fullPath = `${path}?${new URLSearchParams(queryParams).toString()}`;
+    }
+
+    const req = https.request({
+      hostname: 'fapi.bitunix.com', port: 443, path: fullPath, method: method,
+      headers: { 'Content-Type': 'application/json', 'api-key': apiKey, 'nonce': nonce, 'timestamp': ts, 'sign': sign, 'language': 'en-US' }
+    }, (res) => {
+      let data = '';
+      res.on('data', chunk => data += chunk);
+      res.on('end', () => { try { resolve(JSON.parse(data)); } catch(e) { resolve({ raw: data }); } });
+    });
+
+    req.on('error', reject);
+    if (bodyStr) req.write(bodyStr);
+    req.end();
+  });
+}
+
+app.post('/bitunix/positions', async (req, res) => {
+  const { apiKey, secret } = req.body;
+  if (!apiKey || !secret) return res.status(400).json({ error: 'Faltan credenciales' });
+  try { res.json(await bitunixCall('GET', '/api/v1/futures/position/get_pending_positions', apiKey, secret, {}, null)); } 
+  catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/bitunix/leverage', async (req, res) => {
+  const { apiKey, secret, symbol, leverage } = req.body;
+  try { res.json(await bitunixCall('POST', '/api/v1/futures/account/change_leverage', apiKey, secret, null, { symbol, leverage: parseInt(leverage), marginCoin: 'USDT' })); } 
+  catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/bitunix/orders', async (req, res) => {
+  const { apiKey, secret } = req.body;
+  if (!apiKey || !secret) return res.status(400).json({ error: 'Faltan credenciales' });
+  try {
+    let orders = [];
+    try { 
+      const open = await bitunixCall('GET', '/api/v1/futures/trade/open_orders', apiKey, secret, {}, null); 
+      if (open && open.data) orders = orders.concat(open.data.list || open.data); 
+    } catch(e) {}
+    try { 
+      const plan = await bitunixCall('GET', '/api/v1/futures/trade/plan_open_orders', apiKey, secret, {}, null); 
+      if (plan && plan.data) orders = orders.concat(plan.data.list || plan.data); 
+    } catch(e) {}
+    res.json({ code: 0, data: orders });
+  } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/bitunix/order', async (req, res) => {
+  const { apiKey, secret, symbol, side, qty, sl, tp, orderType, price, triggerPrice } = req.body;
+  
+  try {
+    const body = {
+      symbol,
+      qty: String(qty),
+      side: side === 'LONG' ? 'BUY' : 'SELL',
+      tradeSide: 'OPEN',
+      effect: 'GTC',
+      reduceOnly: false
+    };
+
+    if (orderType === 'stop_market') {
+      if (price && parseFloat(price) !== parseFloat(triggerPrice)) {
+        body.orderType = 'STOP'; 
+        body.price = String(price);
+      } else {
+        body.orderType = 'STOP_MARKET'; 
+      }
+      body.stopPrice = String(triggerPrice); 
+    } else if (orderType === 'limit') {
+      body.orderType = 'LIMIT';
+      body.price = String(price);
+    } else {
+      body.orderType = 'MARKET';
+    }
+
+    if (tp && parseFloat(tp) > 0) { body.tpPrice = String(tp); body.tpStopType = 1; }
+    if (sl && parseFloat(sl) > 0) { body.slPrice = String(sl); body.slStopType = 1; }
+    
+    res.json(await bitunixCall('POST', '/api/v1/futures/trade/place_order', apiKey, secret, null, body));
+  } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/bitunix/close', async (req, res) => {
+  const { apiKey, secret, symbol } = req.body;
+  try { res.json(await bitunixCall('POST', '/api/v1/futures/trade/close_all_position', apiKey, secret, null, { symbol })); } 
+  catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+app.listen(PORT, async () => {
+  console.log(`CryptoMike VIP Server running`);
+  
+  iniciarMotorSMC();
+  
+  const currentPass = getCurrentPassword();
+  
+  console.log(`=================================`);
+  console.log(`🔑 CONTRASEÑA ACTUAL: ${currentPass}`);
+  console.log(`=================================`);
+  
+  await sendTelegram(`🔑 <b>SISTEMA REINICIADO / NUEVA QUINCENA</b>\n\nTu contraseña VIP actual es:\n<code>${currentPass}</code>\n\n<i>Cópiala y pégala en la web.</i>`);
+
+  // NUEVO: la sube también a la web (y el script la publica en el canal VIP)
+  const r = await publicarContrasenaWeb(currentPass);
+  console.log('Contraseña enviada a la web:', r ? String(r).slice(0, 120) : 'sin respuesta');
+});
