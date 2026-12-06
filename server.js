@@ -13,10 +13,10 @@ app.use(express.json({ limit: '10mb' }));
 const PORT = process.env.PORT || 3000;
 
 // ═══════════════════════════
-// CONFIG
+// CONFIG (SEGURO CON VARIABLES DE ENTORNO)
 // ═══════════════════════════
-const TELEGRAM_TOKEN = '9295674898:AAFw6fwLFFQ5vSV4k_lrfYU3_39NW2cN9nk';
-const TELEGRAM_CHAT_ID = '828991968';
+const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
+const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID || '828991968';
 const ADMIN_EMAIL = 'miguel.tradingm@gmail.com';
 const ADMIN_SECRET = process.env.ADMIN_SECRET || 'cryptomike_admin_2026';
 
@@ -88,6 +88,11 @@ function getDaysUntilExpiry() {
 // NOTIFICACIONES
 // ═══════════════════════════
 function sendTelegram(message) {
+  if (!TELEGRAM_TOKEN) {
+    console.warn('⚠️ TELEGRAM_TOKEN no configurado en las variables de entorno de Render.');
+    return Promise.resolve(null);
+  }
+
   const text = encodeURIComponent(message);
   const url = `https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage?chat_id=${TELEGRAM_CHAT_ID}&text=${text}&parse_mode=HTML`;
   
@@ -96,7 +101,10 @@ function sendTelegram(message) {
       let data = '';
       res.on('data', chunk => data += chunk);
       res.on('end', () => resolve(data));
-    }).on('error', () => resolve(null));
+    }).on('error', (err) => {
+      console.error('Error enviando Telegram:', err.message);
+      resolve(null);
+    });
   });
 }
 
@@ -113,6 +121,8 @@ async function sendEmail(subject, body) {
 // ═══════════════════════════
 // MOTOR CUANTITATIVO SMC (AUTÓNOMO CON ALERTAS DETALLADAS)
 // ═══════════════════════════
+const ultimaAlertaPorActivo = {};
+
 function binanceKlines(symbol, interval, limit) {
   return new Promise((resolve, reject) => {
     const url = `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`;
@@ -133,6 +143,7 @@ async function escanearMercadoSMC(symbol, interval = '15m') {
     if (!Array.isArray(data)) return;
 
     const velas = data.map(v => ({
+      openTime: v[0],
       open: parseFloat(v[1]),
       high: parseFloat(v[2]),
       low: parseFloat(v[3]),
@@ -167,6 +178,10 @@ async function escanearMercadoSMC(symbol, interval = '15m') {
     }
 
     if (signal) {
+      const claveAlerta = `${symbol}_${signal}_${velaActual.openTime}`;
+      if (ultimaAlertaPorActivo[symbol] === claveAlerta) return;
+      ultimaAlertaPorActivo[symbol] = claveAlerta;
+
       const precioActual = velaActual.close;
       let atrAprox = precioActual * 0.008; 
       
@@ -208,7 +223,7 @@ function iniciarMotorSMC() {
 // HEALTH CHECK
 // ═══════════════════════════
 app.get('/', (req, res) => {
-  res.json({ status: 'ok', message: 'CryptoMike VIP Server v27 (Bitunix + LBank Auth)', password_expires_in_days: getDaysUntilExpiry() });
+  res.json({ status: 'ok', message: 'CryptoMike VIP Server v28 (Secure Env)', password_expires_in_days: getDaysUntilExpiry() });
 });
 
 // ═══════════════════════════
