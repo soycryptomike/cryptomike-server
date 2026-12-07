@@ -117,21 +117,20 @@ async function checkGold(sendTelegram) {
     if (candle.t <= lastProcessedT) continue;
 
     // Entrada al cierre de la vela de ruptura; SL y TP calculados desde ahí con ATR real
-    const entry = candle.c;
+    const entry = Math.round(candle.c);
     const a = atr[s.t];
     const dir = s.side === 'LONG' ? 1 : -1;
-    const sl = entry - dir * SL_K * a;
-    const tps = TP_K.map(k => entry + dir * k * a);
-    const titulo = s.side === 'LONG' ? '🟢 LONG' : '🔴 SHORT';
+    const sl = Math.round(candle.c - dir * SL_K * a);
+    const tps = TP_K.map(k => Math.round(candle.c + dir * k * a));
 
     const msg =
-      `${titulo} | XAUUSD 1H\n` +
-      `Entrada (cierre): ${entry.toFixed(2)}\n` +
-      `SL: ${sl.toFixed(2)}\n` +
-      `TP1: ${tps[0].toFixed(2)}\n` +
-      `TP2: ${tps[1].toFixed(2)}\n` +
-      `TP3: ${tps[2].toFixed(2)}\n\n` +
-      `Fuente: LBank ${SYMBOL}. Gestiona tu riesgo.`;
+      `#XAUUSDT ${s.side === 'LONG' ? 'Long' : 'Short'}\n\n` +
+      `Entrada: ${entry}\n\n` +
+      `Tp1: ${tps[0]}\n` +
+      `Tp2: ${tps[1]}\n` +
+      `Tp3: ${tps[2]}\n\n` +
+      `Sl: ${sl}\n\n` +
+      `Gestiona tu riesgo.`;
 
     console.log(`[GOLD] Señal ${s.side} ${new Date(candle.t).toISOString()} entrada ${entry}`);
     await sendTelegram(msg);
