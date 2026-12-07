@@ -5,6 +5,7 @@ const https = require('https');
 const http = require('http');
 const fs = require('fs');
 const nodemailer = require('nodemailer');
+const { startGoldEngine } = require('./gold-engine');
 
 const app = express();
 app.use(cors());
@@ -16,7 +17,7 @@ const PORT = process.env.PORT || 3000;
 // CONFIG (SEGURO CON VARIABLES DE ENTORNO)
 // ═══════════════════════════
 const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
-const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID || '828991968';
+const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID; // id del canal VIP (-100...), configurar en Render
 const ADMIN_EMAIL = 'miguel.tradingm@gmail.com';
 const ADMIN_SECRET = process.env.ADMIN_SECRET || 'cryptomike_admin_2026';
 
@@ -96,6 +97,10 @@ function sendTelegram(message) {
     console.warn('⚠️ TELEGRAM_TOKEN no configurado en las variables de entorno de Render.');
     return Promise.resolve(null);
   }
+  if (!TELEGRAM_CHAT_ID) {
+    console.warn('⚠️ TELEGRAM_CHAT_ID no configurado: no se envía el mensaje.');
+    return Promise.resolve(null);
+  }
 
   const text = encodeURIComponent(message);
   const url = `https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage?chat_id=${TELEGRAM_CHAT_ID}&text=${text}&parse_mode=HTML`;
@@ -171,7 +176,10 @@ function binanceKlines(symbol, interval, limit) {
 async function escanearMercadoSMC(symbol, interval = '15m') {
   try {
     const data = await binanceKlines(symbol, interval, 500);
-    if (!Array.isArray(data)) return;
+    if (!Array.isArray(data)) {
+      console.error(`[SMC] ${symbol}: Binance no devolvió velas:`, JSON.stringify(data).slice(0, 200));
+      return;
+    }
 
     const velas = data.map(v => ({
       openTime: v[0],
@@ -422,7 +430,8 @@ app.listen(PORT, async () => {
   console.log(`CryptoMike VIP Server running`);
   
   iniciarMotorSMC();
-  
+  startGoldEngine(sendTelegram);
+
   const currentPass = getCurrentPassword();
   
   console.log(`=================================`);
