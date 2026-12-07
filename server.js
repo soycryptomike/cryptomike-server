@@ -6,6 +6,7 @@ const http = require('http');
 const fs = require('fs');
 const nodemailer = require('nodemailer');
 const { startGoldEngine } = require('./gold-engine');
+const { attachLbankTrading } = require('./lbank-trade');
 
 const app = express();
 app.use(cors());
@@ -425,6 +426,8 @@ app.post('/bitunix/close', async (req, res) => {
   try { res.json(await bitunixCall('POST', '/api/v1/futures/trade/close_all_position', apiKey, secret, null, { symbol })); } 
   catch(e) { res.status(500).json({ error: e.message }); }
 });
+
+attachLbankTrading(app);
 
 app.listen(PORT, async () => {
   console.log(`CryptoMike VIP Server running`);
