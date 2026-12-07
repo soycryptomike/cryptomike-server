@@ -57,15 +57,17 @@ function attachLbankTrading(app) {
       return res.status(403).json({ error: 'Ejecución en LBank desactivada (LBANK_TRADING_ENABLED no es true)' });
     }
 
-    const { apiKey, secret, symbol, side, qty, orderType, price, sl, tp, positionIdx } = req.body || {};
+    const { apiKey, secret, symbol, side, qty, orderType, price, sl, tp, positionIdx, reduceOnly } = req.body || {};
     if (!apiKey || !secret) return res.status(400).json({ error: 'Faltan credenciales LBank' });
     if (!symbol || !side || !qty) return res.status(400).json({ error: 'Faltan symbol, side o qty' });
 
+    // side es la dirección de la posición (LONG/SHORT). Para cerrar parcialmente se invierte.
+    const isLong = side === 'LONG';
     const body = {
       category: 'linear',
       symbol,
-      side: side === 'LONG' ? 'BUY' : 'SELL',
-      orderType: orderType === 'limit' ? 'Limit' : 'Market',
+      side: reduceOnly ? (isLong ? 'SELL' : 'BUY') : (isLong ? 'BUY' : 'SELL'),
+      orderType: reduceOnly || orderType === 'limit' ? 'Limit' : 'Market',
       qty: String(qty),
       positionIdx: Number(positionIdx || 0),
     };
@@ -75,8 +77,14 @@ function attachLbankTrading(app) {
       body.price = String(price);
       body.timeInForce = 'GTC';
     }
-    if (tp && parseFloat(tp) > 0) body.takeProfit = String(tp);
-    if (sl && parseFloat(sl) > 0) body.stopLoss = String(sl);
+
+    if (reduceOnly) {
+      // Take profit parcial: orden límite reduce-only, sin SL/TP adjuntos
+      body.reduceOnly = true;
+    } else {
+      if (tp && parseFloat(tp) > 0) body.takeProfit = String(tp);
+      if (sl && parseFloat(sl) > 0) body.stopLoss = String(sl);
+    }
 
     try {
       res.json(await lbankPrivatePost(apiKey, secret, '/api/v3/order/create', body));
