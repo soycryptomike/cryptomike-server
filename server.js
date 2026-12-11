@@ -93,27 +93,40 @@ function getDaysUntilExpiry() {
 // ═══════════════════════════
 // NOTIFICACIONES
 // ═══════════════════════════
-function sendTelegram(message) {
+// Señales de trading → canal VIP (y tema "Señales" si TELEGRAM_THREAD_ID está puesto).
+// Avisos de administración (admin: true) → chat privado del admin (TELEGRAM_ADMIN_CHAT_ID).
+// Así la contraseña y los datos de usuarios nunca llegan al canal de suscriptores.
+function sendTelegram(message, { admin = false } = {}) {
   if (!TELEGRAM_TOKEN) {
     console.warn('⚠️ TELEGRAM_TOKEN no configurado en las variables de entorno de Render.');
     return Promise.resolve(null);
   }
-  if (!TELEGRAM_CHAT_ID) {
-    console.warn('⚠️ TELEGRAM_CHAT_ID no configurado: no se envía el mensaje.');
+  const chatId = admin ? process.env.TELEGRAM_ADMIN_CHAT_ID : TELEGRAM_CHAT_ID;
+  const thread = admin ? null : process.env.TELEGRAM_THREAD_ID;
+  if (!chatId) {
+    console.warn(`⚠️ ${admin ? 'TELEGRAM_ADMIN_CHAT_ID' : 'TELEGRAM_CHAT_ID'} no configurado: no se envía el mensaje.`);
     return Promise.resolve(null);
   }
 
   const text = encodeURIComponent(message);
-  const thread = process.env.TELEGRAM_THREAD_ID; // tema "Señales" dentro del grupo (opcional)
-  const url = `https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage?chat_id=${TELEGRAM_CHAT_ID}&text=${text}&parse_mode=HTML${thread ? `&message_thread_id=${thread}` : ''}`;
-  
+  const url = `https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage?chat_id=${chatId}&text=${text}&parse_mode=HTML${thread ? `&message_thread_id=${thread}` : ''}`;
+
   return new Promise((resolve) => {
     https.get(url, (res) => {
       let data = '';
       res.on('data', chunk => data += chunk);
-      res.on('end', () => resolve(data));
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(data); } catch (e) { json = null; }
+        if (json && json.ok) {
+          console.log('[TG] Mensaje enviado al chat.');
+        } else {
+          console.error(`[TG] Telegram rechazó el mensaje (HTTP ${res.statusCode}): ${json && json.description ? json.description : data.slice(0, 200)}`);
+        }
+        resolve(data);
+      });
     }).on('error', (err) => {
-      console.error('Error enviando Telegram:', err.message);
+      console.error('[TG] Error de conexión con Telegram:', err.message);
       resolve(null);
     });
   });
@@ -293,7 +306,7 @@ app.post('/auth', async (req, res) => {
   saveUsers(users);
   
   if (isNew) {
-    await sendTelegram(`🆕 <b>Nuevo usuario CryptoMike VIP</b>\n\n👤 UID: <code>${uid}</code>\n📊 Exchange: ${exchange}`);
+    await sendTelegram(`🆕 <b>Nuevo usuario CryptoMike VIP</b>\n\n👤 UID: <code>${uid}</code>\n📊 Exchange: ${exchange}`, { admin: true });
   }
   
   res.json({ success: true, daysUntilExpiry: getDaysUntilExpiry(), message: `Acceso concedido.` });
@@ -310,7 +323,7 @@ app.post('/registro', async (req, res) => {
 
   const msg = `📝 <b>NUEVA SOLICITUD DE REGISTRO</b>\n\n📧 Correo: <code>${email}</code>\n👤 UID: <code>${uid}</code>\n📊 Exchange: ${exchange}\n✈️ Telegram: ${cleanTelegram}\n\n<i>Revisa tu panel de referidos. Si todo está OK, mándale un correo dándole la bienvenida.</i>`;
 
-  await sendTelegram(msg);
+  await sendTelegram(msg, { admin: true });
 
   res.json({ success: true, message: 'En 24/48h recibirás un correo por parte del equipo de CryptoMike.' });
 });
@@ -442,7 +455,7 @@ app.listen(PORT, async () => {
   console.log(`🔑 CONTRASEÑA ACTUAL: ${currentPass}`);
   console.log(`=================================`);
   
-  await sendTelegram(`🔑 <b>SISTEMA REINICIADO / NUEVA QUINCENA</b>\n\nTu contraseña VIP actual es:\n<code>${currentPass}</code>\n\n<i>Cópiala y pégala en la web.</i>`);
+  await sendTelegram(`🔑 <b>SISTEMA REINICIADO / NUEVA QUINCENA</b>\n\nTu contraseña VIP actual es:\n<code>${currentPass}</code>\n\n<i>Cópiala y pégala en la web.</i>`, { admin: true });
 
   // NUEVO: la sube también a la web (y el script la publica en el canal VIP)
   const r = await publicarContrasenaWeb(currentPass);
