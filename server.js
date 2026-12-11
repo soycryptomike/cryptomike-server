@@ -104,24 +104,16 @@ function sendTelegram(message) {
   }
 
   const text = encodeURIComponent(message);
-  const url = `https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage?chat_id=${TELEGRAM_CHAT_ID}&text=${text}&parse_mode=HTML`;
-
+  const thread = process.env.TELEGRAM_THREAD_ID; // tema "Señales" dentro del grupo (opcional)
+  const url = `https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage?chat_id=${TELEGRAM_CHAT_ID}&text=${text}&parse_mode=HTML${thread ? `&message_thread_id=${thread}` : ''}`;
+  
   return new Promise((resolve) => {
     https.get(url, (res) => {
       let data = '';
       res.on('data', chunk => data += chunk);
-      res.on('end', () => {
-        let json = null;
-        try { json = JSON.parse(data); } catch (e) { json = null; }
-        if (json && json.ok) {
-          console.log('[TG] Mensaje enviado al chat.');
-        } else {
-          console.error(`[TG] Telegram rechazó el mensaje (HTTP ${res.statusCode}): ${json && json.description ? json.description : data.slice(0, 200)}`);
-        }
-        resolve(data);
-      });
+      res.on('end', () => resolve(data));
     }).on('error', (err) => {
-      console.error('[TG] Error de conexión con Telegram:', err.message);
+      console.error('Error enviando Telegram:', err.message);
       resolve(null);
     });
   });
