@@ -176,7 +176,7 @@ const ultimaAlertaPorActivo = {};
 
 function binanceKlines(symbol, interval, limit) {
   return new Promise((resolve, reject) => {
-    const url = `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`;
+    const url = `https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`;
     https.get(url, (res) => {
       let data = '';
       res.on('data', chunk => data += chunk);
