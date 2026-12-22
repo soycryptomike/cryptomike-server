@@ -221,77 +221,124 @@ function binanceKlines(symbol, interval, limit) {
   });
 }
 
-async function escanearMercadoSMC(symbol, interval = '15m') {
+// Velas CERRADAS de un timeframe (Binance devuelve la vela en formación como última)
+async function obtenerVelas(symbol, interval, limit) {
+  const data = await binanceKlines(symbol, interval, limit);
+  if (!Array.isArray(data)) throw new Error(`${symbol} ${interval}: Binance no devolvió velas`);
+  return data.map(v => ({ openTime: v[0], open: +v[1], high: +v[2], low: +v[3], close: +v[4] })).slice(0, -1);
+}
+
+// Último pivote alto y bajo confirmado (mismo criterio que el script de Pine)
+function ultimosPivotes(velas, periodo) {
+  let lastHigh = null, lastLow = null;
+  for (let i = periodo; i < velas.length - periodo; i++) {
+    let isH = true, isL = true;
+    for (let j = 1; j <= periodo; j++) {
+      if (velas[i].high <= velas[i - j].high || velas[i].high <= velas[i + j].high) isH = false;
+      if (velas[i].low >= velas[i - j].low || velas[i].low >= velas[i + j].low) isL = false;
+    }
+    if (isH) lastHigh = velas[i].high;
+    if (isL) lastLow = velas[i].low;
+  }
+  return { lastHigh, lastLow };
+}
+
+// ATR real (RMA de 14 velas)
+function atrUltimo(velas, len = 14) {
+  let prev = null;
+  for (let i = 0; i < velas.length; i++) {
+    const v = velas[i];
+    const tr = i === 0 ? v.high - v.low
+      : Math.max(v.high - v.low, Math.abs(v.high - velas[i - 1].close), Math.abs(v.low - velas[i - 1].close));
+    prev = prev === null ? tr : (prev * (len - 1) + tr) / len;
+  }
+  return prev;
+}
+
+// EMA del cierre (última valor)
+function emaUltimo(velas, len) {
+  const k = 2 / (len + 1);
+  let e = velas[0].close;
+  for (let i = 1; i < velas.length; i++) e = velas[i].close * k + e * (1 - k);
+  return e;
+}
+
+// FVG reciente (últimas 10 velas) en la dirección de la señal y todavía sin rellenar
+function hayFVG(velas, side) {
+  const n = velas.length - 1;
+  for (let i = Math.max(2, n - 10); i <= n; i++) {
+    if (side === 'LONG') {
+      const bajo = velas[i - 2].high, alto = velas[i].low;
+      if (alto > bajo && velas[n].close > bajo) return true;
+    } else {
+      const alto = velas[i - 2].low, bajo = velas[i].high;
+      if (bajo < alto && velas[n].close < alto) return true;
+    }
+  }
+  return false;
+}
+
+async function escanearMercadoSMC(symbol) {
   try {
-    const data = await binanceKlines(symbol, interval, 500);
-    if (!Array.isArray(data)) {
-      console.error(`[SMC] ${symbol}: Binance no devolvió velas:`, JSON.stringify(data).slice(0, 200));
-      return;
-    }
+    const v15 = await obtenerVelas(symbol, '15m', 500);
+    const v5 = await obtenerVelas(symbol, '5m', 300);
+    const v1h = await obtenerVelas(symbol, '1h', 200);
 
-    const velas = data.map(v => ({
-      openTime: v[0],
-      open: parseFloat(v[1]),
-      high: parseFloat(v[2]),
-      low: parseFloat(v[3]),
-      close: parseFloat(v[4])
-    }));
+    // 1) Ruptura de estructura en 15m (obligatoria)
+    const piv15 = ultimosPivotes(v15, 15);
+    const actual = v15[v15.length - 1], anterior = v15[v15.length - 2];
+    let side = null;
+    if (piv15.lastHigh && actual.close > piv15.lastHigh && anterior.close <= piv15.lastHigh) side = 'LONG';
+    else if (piv15.lastLow && actual.close < piv15.lastLow && anterior.close >= piv15.lastLow) side = 'SHORT';
+    if (!side) return;
 
-    const structurePeriod = 15;
-    let lastHigh = null;
-    let lastLow = null;
+    const claveAlerta = `${symbol}_${side}_${actual.openTime}`;
+    if (ultimaAlertaPorActivo[symbol] === claveAlerta) return;
+    ultimaAlertaPorActivo[symbol] = claveAlerta;
 
-    for (let i = structurePeriod; i < velas.length - structurePeriod; i++) {
-      let isPivotHigh = true;
-      let isPivotLow = true;
-      
-      for (let j = 1; j <= structurePeriod; j++) {
-        if (velas[i].high <= velas[i - j].high || velas[i].high <= velas[i + j].high) isPivotHigh = false;
-        if (velas[i].low >= velas[i - j].low || velas[i].low >= velas[i + j].low) isPivotLow = false;
-      }
-      
-      if (isPivotHigh) lastHigh = velas[i].high;
-      if (isPivotLow) lastLow = velas[i].low;
-    }
+    // 2) Confirmaciones: FVG en 15m, tendencia en 1h y ruptura en 5m (últimos 30 min)
+    const fvg = hayFVG(v15, side);
+    const cierreH1 = v1h[v1h.length - 1].close;
+    const emaH1 = emaUltimo(v1h, 50);
+    const tendenciaH1 = side === 'LONG' ? cierreH1 > emaH1 : cierreH1 < emaH1;
+    const piv5 = ultimosPivotes(v5, 10);
+    const ultimas5 = v5.slice(-6);
+    const ruptura5 = side === 'LONG'
+      ? piv5.lastHigh !== null && ultimas5.some(v => v.close > piv5.lastHigh)
+      : piv5.lastLow !== null && ultimas5.some(v => v.close < piv5.lastLow);
 
-    const velaActual = velas[velas.length - 1];
-    const velaAnterior = velas[velas.length - 2];
-    let signal = null;
+    // La ruptura de 15m vale 1 punto; cada confirmación suma 1 (máximo 4)
+    const puntos = 1 + [fvg, tendenciaH1, ruptura5].filter(Boolean).length;
+    if (puntos < 2) return;   // sin confirmación suficiente, no se envía
 
-    if (lastHigh && velaActual.close > lastHigh && velaAnterior.close <= lastHigh) {
-      signal = 'LONG';
-    } else if (lastLow && velaActual.close < lastLow && velaAnterior.close >= lastLow) {
-      signal = 'SHORT';
-    }
+    const titulo = puntos === 4 ? '🔥 <b>SEÑAL FUERTE</b>'
+      : puntos === 3 ? '✅ <b>SEÑAL CONFIRMADA</b>'
+      : '⏳ <b>OPORTUNIDAD PENDIENTE DE CONFIRMACIÓN</b>';
 
-    if (signal) {
-      const claveAlerta = `${symbol}_${signal}_${velaActual.openTime}`;
-      if (ultimaAlertaPorActivo[symbol] === claveAlerta) return;
-      ultimaAlertaPorActivo[symbol] = claveAlerta;
+    // 3) Niveles con ATR real de 15m
+    const atr = atrUltimo(v15);
+    const entry = actual.close;
+    const dir = side === 'LONG' ? 1 : -1;
+    const sl = entry - dir * 1.2 * atr;
+    const tp1 = entry + dir * 1.0 * atr;
+    const tp2 = entry + dir * 2.0 * atr;
+    const tp3 = entry + dir * 3.5 * atr;
 
-      const precioActual = velaActual.close;
-      let atrAprox = precioActual * 0.008; 
-      
-      let entry = precioActual;
-      let sl = signal === 'LONG' ? entry - (atrAprox * 1.2) : entry + (atrAprox * 1.2);
-      let tp1 = signal === 'LONG' ? entry + (atrAprox * 1.0) : entry - (atrAprox * 1.0);
-      let tp2 = signal === 'LONG' ? entry + (atrAprox * 2.0) : entry - (atrAprox * 2.0);
-      let tp3 = signal === 'LONG' ? entry + (atrAprox * 3.5) : entry - (atrAprox * 3.5);
+    const ok = (b) => b ? '✔' : '✖';
+    const msg = `${titulo}\n\n` +
+      `🔹 <b>Activo:</b> ${symbol}\n` +
+      `📈 <b>Dirección:</b> <b>${side}</b>\n` +
+      `📊 <b>Confirmaciones (${puntos}/4):</b> Ruptura 15m ✔ · FVG ${ok(fvg)} · Tendencia 1h ${ok(tendenciaH1)} · Ruptura 5m ${ok(ruptura5)}\n\n` +
+      `🎯 <b>Entrada:</b> $${entry.toFixed(4)}\n` +
+      `🛑 <b>Stop Loss:</b> $${sl.toFixed(4)}\n\n` +
+      `🏆 <b>TP1:</b> $${tp1.toFixed(4)}\n` +
+      `🏆 <b>TP2:</b> $${tp2.toFixed(4)}\n` +
+      `🏆 <b>TP3:</b> $${tp3.toFixed(4)}\n\n` +
+      (puntos === 2 ? `<i>Espera la confirmación antes de entrar.</i>\n\n` : '') +
+      `<i>Señal generada por el motor autónomo de tu servidor.</i>`;
 
-      const msg = `🚨 <b>NUEVA OPORTUNIDAD SMC (PENDIENTE)</b> 🚨\n\n` +
-                  `🔹 <b>Activo:</b> ${symbol}\n` +
-                  `📈 <b>Dirección:</b> <b>${signal}</b>\n\n` +
-                  `🎯 <b>Entrada sugerida:</b> $${entry.toFixed(4)}\n` +
-                  `🛑 <b>Stop Loss:</b> $${sl.toFixed(4)}\n\n` +
-                  `🏆 <b>TP1:</b> $${tp1.toFixed(4)}\n` +
-                  `🏆 <b>TP2:</b> $${tp2.toFixed(4)}\n` +
-                  `🏆 <b>TP3:</b> $${tp3.toFixed(4)}\n\n` +
-                  `<i>Señal generada por el motor autónomo de tu servidor.</i>`;
-
-      console.log(`[ALERTA ENVIADA] ${symbol} ${signal}`);
-      await sendTelegram(msg);
-    }
-
+    console.log(`[ALERTA ENVIADA] ${symbol} ${side} puntos=${puntos}`);
+    await sendTelegram(msg);
   } catch (e) {
     console.error(`Error escaneando ${symbol}:`, e.message);
   }
@@ -302,7 +349,7 @@ function iniciarMotorSMC() {
   console.log("Iniciando Motor Cuantitativo SMC interno...");
   
   setInterval(() => {
-    monedas.forEach(m => escanearMercadoSMC(m, '15m'));
+    monedas.forEach(m => escanearMercadoSMC(m));
   }, 60000);
 }
 
