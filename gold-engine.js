@@ -1,16 +1,15 @@
 // ═══════════════════════════
-// MOTOR 1H — Smart Money Trades Pro [BOSWaves] (velas de LBank)
-// Símbolos: XAUUSD (GOLDUSDT), XRPUSDT, XLMUSDT
+// MOTOR 1H — Smart Money Trades Pro [BOSWaves] (velas de Binance)
+// Símbolos: XAUUSD (PAXGUSDT en Binance), XRPUSDT, XLMUSDT
 // ═══════════════════════════
 const https = require('https');
 
-const LBANK_HOST = 'openapi.lbank.com';
 const INTERVAL = '1h';
 const HOUR_MS = 60 * 60 * 1000;
 const STRUCTURE = 20;        // structurePeriod del script
 const ATR_LEN = 14;          // ta.atr(14)
 const POLL_MS = 5 * 60 * 1000;
-const PAUSE_MS = 400;        // pausa entre símbolos (límite de LBank)
+const PAUSE_MS = 400;        // pausa entre símbolos
 
 // Niveles del script: SL = 2.4·ATR, TP1 = 1.6·ATR, TP2 = 3.2·ATR, TP3 = 5.6·ATR
 const SL_K = 2.4;
@@ -18,39 +17,29 @@ const TP_K = [1.6, 3.2, 5.6];
 
 // symbol: contrato en LBank · name: nombre que sale en Telegram · dec: decimales del precio
 const MARKETS = [
-  { symbol: 'GOLDUSDT', name: 'XAUUSDT', dec: 0 },
+  { symbol: 'PAXGUSDT', name: 'XAUUSDT', dec: 0 },   // PAXG sigue el oro (en Binance no hay XAUUSD)
   { symbol: 'XRPUSDT',  name: 'XRPUSDT', dec: 4 },
   { symbol: 'XLMUSDT',  name: 'XLMUSDT', dec: 5 },
 ];
 
 const state = new Map();     // symbol -> { initialized, lastProcessedT }
 
-function lbankKlines(symbol, limit) {
+// Velas de Binance (API pública, sin clave). Devuelve el mismo formato que usaba toCandles.
+function binanceKlines(symbol, limit) {
   return new Promise((resolve, reject) => {
-    const body = JSON.stringify({ category: 'linear', symbol, interval: INTERVAL, limit });
-    const req = https.request({
-      hostname: LBANK_HOST, port: 443, path: '/api/v3/market/kline', method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(body),
-        'ex-timestamp': (BigInt(Date.now()) * 1000000n).toString(),
-      },
-    }, (res) => {
+    https.get(`https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${INTERVAL}&limit=${limit}`, (res) => {
       let data = '';
       res.on('data', chunk => data += chunk);
       res.on('end', () => {
         let json;
         try { json = JSON.parse(data); }
         catch (e) { return reject(new Error(`${symbol}: JSON inválido (HTTP ${res.statusCode}): ${data.slice(0, 200)}`)); }
-        if (json.code !== 200 || !json.data || !Array.isArray(json.data.list)) {
+        if (!Array.isArray(json)) {
           return reject(new Error(`${symbol}: respuesta inesperada (HTTP ${res.statusCode}): ${data.slice(0, 200)}`));
         }
-        resolve(json.data.list);
+        resolve(json.map(k => ({ timestamp: k[0], open: k[1], high: k[2], low: k[3], close: k[4] })));
       });
-    });
-    req.on('error', reject);
-    req.write(body);
-    req.end();
+    }).on('error', reject);
   });
 }
 
@@ -106,7 +95,7 @@ function scan(c) {
 
 async function checkMarket(market, sendTelegram) {
   const st = state.get(market.symbol);
-  const c = toCandles(await lbankKlines(market.symbol, 500));
+  const c = toCandles(await binanceKlines(market.symbol, 500));
   if (c.length < 2 * STRUCTURE + 5) throw new Error(`${market.symbol}: pocas velas cerradas (${c.length})`);
 
   const lastT = c[c.length - 1].t;
