@@ -159,6 +159,39 @@ function publicarContrasenaWeb(pass) {
   return pedir(url, 5);
 }
 
+// NUEVO: envía cada señal del motor SMC-LB a la hoja Senales de la web
+const SENALES_CLAVE = process.env.SENALES_CLAVE || '';
+function enviarSenalWeb(texto) {
+  if (!SENALES_CLAVE) {
+    console.warn('⚠️ SENALES_CLAVE no configurada: la señal no llega a la web.');
+    return Promise.resolve(null);
+  }
+  const url = `${SCRIPT_URL}?accion=senal&clave=${encodeURIComponent(SENALES_CLAVE)}&texto=${encodeURIComponent(texto)}`;
+
+  function pedir(u, saltos) {
+    return new Promise((resolve) => {
+      https.get(u, (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && saltos > 0) {
+          res.resume();
+          return resolve(pedir(res.headers.location, saltos - 1));
+        }
+        let data = '';
+        res.on('data', chunk => data += chunk);
+        res.on('end', () => {
+          let json = null;
+          try { json = JSON.parse(data); } catch (e) { json = null; }
+          if (!json || !json.ok) console.error('[WEB] La web no guardó la señal:', json && json.motivo ? json.motivo : res.statusCode);
+          resolve(data);
+        });
+      }).on('error', (err) => {
+        console.error('[WEB] Error enviando señal a la web:', err.message);
+        resolve(null);
+      });
+    });
+  }
+  return pedir(url, 5);
+}
+
 async function sendEmail(subject, body) {
   try {
     const transporter = nodemailer.createTransporter({
@@ -447,7 +480,10 @@ app.listen(PORT, async () => {
   console.log(`CryptoMike VIP Server running`);
   
   iniciarMotorSMC();
-  startGoldEngine(sendTelegram);
+  startGoldEngine(async (msg) => {
+    await sendTelegram(msg);
+    await enviarSenalWeb(msg);   // NUEVO: la señal también llega a la web
+  });
 
   const currentPass = getCurrentPassword();
   
