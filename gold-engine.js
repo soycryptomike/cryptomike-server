@@ -3,6 +3,9 @@
 // Símbolos: XAUUSD (PAXGUSDT en Binance), XRPUSDT, XLMUSDT
 // ═══════════════════════════
 const https = require('https');
+const { renderSignalPng } = require('./chart-png');
+
+const MAX_VELAS_ABIERTA = 72;   // una señal sin cerrar se descarta tras 72 velas (3 días)
 
 const INTERVAL = '1h';
 const HOUR_MS = 60 * 60 * 1000;
@@ -22,7 +25,7 @@ const MARKETS = [
   { symbol: 'XLMUSDT',  name: 'XLMUSDT', dec: 5 },
 ];
 
-const state = new Map();     // symbol -> { initialized, lastProcessedT }
+const state = new Map();     // symbol -> { initialized, lastProcessedT, abiertas: [] }
 
 // Velas de Binance (API pública, sin clave). Devuelve el mismo formato que usaba toCandles.
 function binanceKlines(symbol, limit) {
@@ -93,7 +96,33 @@ function scan(c) {
   return signals;
 }
 
-async function checkMarket(market, sendTelegram) {
+// Sigue cada señal abierta: avisa de cada objetivo alcanzado y del stop, y cierra la señal al tocar SL o TP3.
+function seguirAbiertas(market, st, c, publicar) {
+  const fmt = (x) => x.toFixed(market.dec);
+  st.abiertas = st.abiertas.filter((sig) => {
+    const velas = c.filter((k) => k.t > sig.t);
+    for (const k of velas) {
+      const alcanzado = sig.dir === 1 ? k.l <= sig.sl : k.h >= sig.sl;
+      if (alcanzado) {
+        publicar(`#${market.name} ${sig.side === 'LONG' ? 'Long' : 'Short'}\n\nStop loss tocado en ${fmt(sig.sl)}. Señal cerrada.`);
+        return false;
+      }
+      for (let i = 0; i < sig.tps.length; i++) {
+        if (sig.hit[i]) continue;
+        const tocado = sig.dir === 1 ? k.h >= sig.tps[i] : k.l <= sig.tps[i];
+        if (tocado) {
+          sig.hit[i] = true;
+          publicar(`#${market.name} ${sig.side === 'LONG' ? 'Long' : 'Short'}\n\nTp${i + 1} alcanzado en ${fmt(sig.tps[i])} ✅`);
+          if (i === sig.tps.length - 1) return false;
+        }
+      }
+    }
+    const ultima = c[c.length - 1].t;
+    return (ultima - sig.t) / HOUR_MS < MAX_VELAS_ABIERTA;
+  });
+}
+
+async function checkMarket(market, publicar) {
   const st = state.get(market.symbol);
   const c = toCandles(await binanceKlines(market.symbol, 500));
   if (c.length < 2 * STRUCTURE + 5) throw new Error(`${market.symbol}: pocas velas cerradas (${c.length})`);
@@ -121,6 +150,7 @@ async function checkMarket(market, sendTelegram) {
     const sl = fmt(candle.c - dir * SL_K * a);
     const tps = TP_K.map(k => fmt(candle.c + dir * k * a));
 
+    const levels = { entry: candle.c, sl: candle.c - dir * SL_K * a, tps: TP_K.map(k => candle.c + dir * k * a) };
     const msg =
       `#${market.name} ${s.side === 'LONG' ? 'Long' : 'Short'}\n\n` +
       `Entrada: ${entry}\n\n` +
@@ -131,16 +161,21 @@ async function checkMarket(market, sendTelegram) {
       `Gestiona tu riesgo.`;
 
     console.log(`[SMC-LB] Señal ${market.symbol} ${s.side} ${new Date(candle.t).toISOString()} entrada ${entry}`);
-    await sendTelegram(msg);
+    let png = null;
+    try { png = renderSignalPng(c.filter(k => k.t <= candle.t), levels); }
+    catch (e) { console.error(`[SMC-LB] No se pudo dibujar la señal ${market.symbol}:`, e.message); }
+    await publicar(msg, png);
+    st.abiertas.push({ t: candle.t, dir, side: s.side, sl: levels.sl, tps: levels.tps, hit: [false, false, false] });
   }
 
+  seguirAbiertas(market, st, c, (texto) => publicar(texto));
   st.lastProcessedT = lastT;
 }
 
-async function checkAll(sendTelegram) {
+async function checkAll(publicar) {
   for (const market of MARKETS) {
     try {
-      await checkMarket(market, sendTelegram);
+      await checkMarket(market, publicar);
     } catch (e) {
       console.error(`[SMC-LB] Error ${market.symbol}:`, e.message);
     }
@@ -148,9 +183,10 @@ async function checkAll(sendTelegram) {
   }
 }
 
-function startGoldEngine(sendTelegram) {
-  for (const m of MARKETS) state.set(m.symbol, { initialized: false, lastProcessedT: null });
-  const run = () => checkAll(sendTelegram);
+// publicar(texto, png?): envía a Telegram (con foto si la hay) y a la web.
+function startGoldEngine(publicar) {
+  for (const m of MARKETS) state.set(m.symbol, { initialized: false, lastProcessedT: null, abiertas: [] });
+  const run = () => checkAll(publicar);
   console.log(`[SMC-LB] Iniciando motores ${MARKETS.map(m => m.symbol).join(', ')} ${INTERVAL} (cada ${POLL_MS / 60000} min)`);
   run();
   setInterval(run, POLL_MS);
