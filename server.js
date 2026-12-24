@@ -94,6 +94,36 @@ function getDaysUntilExpiry() {
 // NOTIFICACIONES
 // ═══════════════════════════
 // Señales de trading → canal VIP (y tema "Señales" si TELEGRAM_THREAD_ID está puesto).
+// Foto de señal (PNG) con texto como pie → canal VIP, igual que sendTelegram.
+function sendTelegramFoto(png, caption) {
+  if (!TELEGRAM_TOKEN || !TELEGRAM_CHAT_ID) return sendTelegram(caption);
+  const boundary = '----cmSenal' + Date.now();
+  const campo = (nombre, valor) => `--${boundary}\r\nContent-Disposition: form-data; name="${nombre}"\r\n\r\n${valor}\r\n`;
+  const partes = [
+    Buffer.from(campo('chat_id', TELEGRAM_CHAT_ID) + campo('caption', caption) + campo('parse_mode', 'HTML') +
+      (process.env.TELEGRAM_THREAD_ID ? campo('message_thread_id', process.env.TELEGRAM_THREAD_ID) : '') +
+      `--${boundary}\r\nContent-Disposition: form-data; name="photo"; filename="senal.png"\r\nContent-Type: image/png\r\n\r\n`),
+    png,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ];
+  const cuerpo = Buffer.concat(partes);
+  return new Promise((resolve) => {
+    const req = https.request({
+      hostname: 'api.telegram.org', path: `/bot${TELEGRAM_TOKEN}/sendPhoto`, method: 'POST',
+      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': cuerpo.length },
+    }, (res) => {
+      let data = '';
+      res.on('data', chunk => data += chunk);
+      res.on('end', () => {
+        if (res.statusCode !== 200) console.error('[TG] sendPhoto falló:', res.statusCode, data.slice(0, 200));
+        resolve(data);
+      });
+    });
+    req.on('error', (err) => { console.error('[TG] Error enviando foto:', err.message); resolve(null); });
+    req.write(cuerpo); req.end();
+  });
+}
+
 // Avisos de administración (admin: true) → chat privado del admin (TELEGRAM_ADMIN_CHAT_ID).
 // Así la contraseña y los datos de usuarios nunca llegan al canal de suscriptores.
 function sendTelegram(message, { admin = false } = {}) {
@@ -527,9 +557,10 @@ app.listen(PORT, async () => {
   console.log(`CryptoMike VIP Server running`);
   
   iniciarMotorSMC();
-  startGoldEngine(async (msg) => {
-    await sendTelegram(msg);
-    await enviarSenalWeb(msg);   // NUEVO: la señal también llega a la web
+  startGoldEngine(async (msg, png) => {
+    if (png) await sendTelegramFoto(png, msg);
+    else await sendTelegram(msg);
+    await enviarSenalWeb(msg);   // la señal también llega a la web
   });
 
   const currentPass = getCurrentPassword();
